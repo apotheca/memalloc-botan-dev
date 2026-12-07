@@ -1,0 +1,62 @@
+cabal-version:  3.14
+name:           botan-clib
+version:        3.14.1
+license:        BSD-3-Clause
+author:         Leo D.
+maintainer:     leo@haskell.foundation
+build-type:     Custom
+description:
+    Botan C++ library source and bindings
+
+-- TODO: Flags for wasm build (or an we autodetect this in setup?)
+-- flag wasm-build
+--     description:
+--         Build bundled Botan for WebAssembly.
+--         Only applies if system-botan is false.
+--     default:    False
+--     manual:     True
+
+extra-source-files:
+    vendor/Botan-*.tar.xz
+    vendor/Botan-*.tar.xz.asc
+    vendor/link.txt
+    vendor/pgpkeys.txt
+    vendor/sha256sums.txt
+
+common warnings
+    ghc-options:
+        -Wall
+        -Wcompat
+
+common language
+    default-language: GHC2021
+    default-extensions:
+        NoImplicitPrelude
+        OverloadedStrings
+        
+common dependencies
+    build-depends:
+        base >= 4 && < 5
+
+common paths
+    other-modules:
+        Paths_botan_clib
+    autogen-modules:
+        Paths_botan_clib
+
+custom-setup
+    setup-depends:
+        base >= 4 && < 5,
+        Cabal,
+        directory,
+        filepath,
+        process
+
+library
+    import: warnings, language, dependencies, paths
+    hs-source-dirs: src
+    build-depends:
+    build-tool-depends:
+        hsc2hs:hsc2hs
+    exposed-modules:
+        Botan.C.Prelude
