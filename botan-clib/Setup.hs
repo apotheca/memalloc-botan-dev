@@ -21,6 +21,15 @@ import System.Environment
 -- import System.FilePath
 import System.Process
 
+-- For tar / lzma (files are .tar.xz)
+import qualified Data.ByteString.Lazy (ByteString)
+import qualified Data.ByteString.Lazy as ByteString
+import qualified Codec.Archive.Tar as Tar
+import qualified Codec.Archive.Tar.Entry as Tar
+import qualified Codec.Compression.Lzma as Lzma
+import qualified System.FilePath.Posix as Posix
+import Data.Bifunctor -- Because tar entries are bifunctors for reasons
+
 -- Source: https://botan.randombit.net/handbook/building.html#configure-script-options
 
 main :: IO ()
@@ -58,6 +67,15 @@ sh vrb cwd cmd args = do
             ++ " CMD=" ++ cmd
             ++ " ARGS=" ++ show args
 
+-- NOTE: Unlike the tar executable, the tar package has no stripComponents or
+-- compression
+extractTarXz :: FilePath -> FilePath -> IO ()
+extractTarXz src dest = do
+    zipped <- ByteString.readFile src
+    let tar = Lzma.decompress zipped
+        entries = Tar.read tar
+    Tar.unpack dest entries
+
 botanConfHook
     :: (GenericPackageDescription, HookedBuildInfo)
     -> ConfigFlags
@@ -74,12 +92,12 @@ botanConfHook (gpd, hbi) flags = do
     note $ "Finding version"
 
     let bvstr       = botanVersionString pkgd
+        bvname      = botanVersionName pkgd
         btname      = botanTarballName pkgd
 
     note $ "Found version: " ++ bvstr
         
     let root        = makeSymbolicPath $ packageRoot (configCommonFlags flags)
-        -- root        = maybe (makeSymbolicPath ".") id (flagToMaybe (configWorkingDir flags)) -- Same thing
         vendor      = root </> makeRelativePathEx "vendor"
         tarball     = vendor </> makeRelativePathEx btname
         tarsig      = tarball <.> "asc"
@@ -90,26 +108,40 @@ botanConfHook (gpd, hbi) flags = do
         csrc        = build </> makeRelativePathEx "cbits-src"
         cbuild      = build </> makeRelativePathEx "cbits-build"
         cstage      = build </> makeRelativePathEx "cbits-stage"
-        script      = csrc </> makeRelativePathEx "configure.py"
+        script      = csrc </> makeRelativePathEx bvname </> makeRelativePathEx "configure.py"
+
 
     note $ "Extracting tarball to: " ++ getSymbolicPath csrc
     
     scriptExists <- doesFileExist (getSymbolicPath script)
     unless scriptExists $ do
         mkdir csrc
-        sh vrb root "tar"
-            [ "-xf", getSymbolicPath tarball
-            , "--strip-components=1"
-            , "-C", getSymbolicPath csrc
-            ]
+        -- Old manual call to tar - windows might not have tar installed
+        -- sh vrb root "tar"
+        --     [ "-xf", getSymbolicPath tarball
+        --     , "--strip-components=1"
+        --     , "-C", getSymbolicPath csrc
+        --     ]
+        -- So I have switched to the tar package
+        extractTarXz (getSymbolicPath tarball) (getSymbolicPath csrc)
 
 
     absScript <- makeAbsolute (getSymbolicPath script)
     absCstage <- makeAbsolute (getSymbolicPath cstage)
 
     -- TODO: Forward options starting with 'botan-'
-    let scriptArgs =
-            [ "--prefix=" ++ absCstage
+    -- isWasm = case hostPlatform lbi of
+    --     Platform (OtherArch "wasm32") _ -> True
+    --     Platform _ (OtherOS "wasi")     -> True
+    --     _                               -> False
+    -- NOTE: If isWasm, then according to build instructions:
+    --      archArgs = [ "--cpu=wasm", "--os=emscripten" ]
+    -- TODO: WASM SUPPORT (will need to split archArgs / ccArgs)
+    let archArgs = case buildOS of -- NOTE: Should probably be hostPlatform lbi instead of buildOS (for cross-compilation to wasm)
+            Windows -> [ "--os=mingw", "--cc=gcc" ]
+            _       -> []
+        scriptArgs =
+            [ "--prefix=" ++ absCstage -- NOTE: Might need toPosixPath
             , "--libdir=lib"
             , "--no-install-python-module"
             , "--without-include-namespace"
@@ -120,33 +152,43 @@ botanConfHook (gpd, hbi) flags = do
 
     mkdir cbuild
     mkdir cstage
-    sh vrb cbuild "python3" (absScript : scriptArgs)
+    sh vrb cbuild "python3" (absScript : archArgs ++ scriptArgs)
 
     note $ "Building"
 
-    -- TODO: Handle WASM
     let blname      = botanLibName pkgd
         libs        = cstage </> makeRelativePathEx "lib"
-        includes    = cstage </> makeRelativePathEx "include" -- </> makeRelativePathEx blname
+        includes    = cstage </> makeRelativePathEx "include"
         staticLib   = makeRelativePathEx $ "lib" ++ blname ++ ".a"
-        sharedLib   = makeRelativePathEx $ "lib" ++ blname ++ case buildOS of
+        sharedLib   = makeRelativePathEx $ "lib" ++ blname ++ case buildOS of -- Probably should be hostPlatform when cross-compiling to wasm
             OSX     -> ".dylib"
             Windows -> ".dll"
             _       -> ".so"
+        -- NOTE: Windows / MinGW supports make? Otherwise Windows needs nmake or ninja
+        buildTool = case buildOS of
+            _ -> "make" -- NOTE: Windows might need to check for mingw32-make instead (can use withPrograms lbi to check?)
+        buildArgs = case buildOS of
+            _ -> [ "-j4", "install" ] -- NOTE: max -j overheats my laptop
 
     staticExistsAlready <- doesFileExist (getSymbolicPath $ libs </> staticLib)
     sharedExistsAlready <- doesFileExist (getSymbolicPath $ libs </> sharedLib)
 
     unless (staticExistsAlready || sharedExistsAlready) $ do
-        sh vrb cbuild "make" ["-j4", "install"] -- NOTE: max -j overheats my laptop
+        sh vrb cbuild buildTool buildArgs 
 
     note $ "Updating build info"
 
     absLibs <- makeAbsolute (getSymbolicPath libs)
     absIncludes <- makeAbsolute (getSymbolicPath includes)
 
-    let extraInfo = emptyBuildInfo
-            { extraLibs    = [ "botan-3" ]
+    let systemLibs = case hostPlatform lbi of
+            -- NOTE: These lists of requires system libraries was generated, and needs to be checked
+            Platform _ Windows -> [ "c++", "ws2_32", "crypt32", "advapi32", "bcrypt", "user32" ] -- or stdc++?
+            Platform _ OSX     -> [ "c++" ]
+            Platform _ Linux   -> [ "stdc++", "pthread", "dl" ]
+            _            -> []
+        extraInfo = emptyBuildInfo
+            { extraLibs    = blname : systemLibs
             , extraLibDirs = [ makeSymbolicPath absLibs ]
             , includeDirs  = [ makeSymbolicPath absIncludes ]
             }
