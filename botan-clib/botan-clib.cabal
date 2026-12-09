@@ -17,8 +17,8 @@ description:
 --     manual:     True
 
 extra-source-files:
-    vendor/Botan-*.tar.xz
-    vendor/Botan-*.tar.xz.asc
+    vendor/Botan-3.14.1.tar.xz
+    vendor/Botan-3.14.1.tar.xz.asc
     vendor/link.txt
     vendor/pgpkeys.txt
     vendor/sha256sums.txt
